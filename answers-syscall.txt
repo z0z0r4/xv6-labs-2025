@@ -1,0 +1,5 @@
+1. usertrap
+2. 15; SYS_open   15
+3. user mode, $sstatus -> 0x200000022; SPP: 0
+4.     80001cf8:	00002683          	lw	a3,0(zero) # 0 <_entry-0x80000000>; a3
+5. scause: 15 -> 13 Load page fault

@@ -279,6 +279,10 @@ kfork(void)
   // Cause fork to return 0 in the child.
   np->trapframe->a0 = 0;
 
+  // Copy interposed info
+  np->interposed_syscall_mark = p->interposed_syscall_mark;
+  safestrcpy(np->allowed_path, p->allowed_path, MAXPATH);
+
   // increment reference counts on open file descriptors.
   for(i = 0; i < NOFILE; i++)
     if(p->ofile[i])
