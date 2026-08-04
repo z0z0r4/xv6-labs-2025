@@ -1,0 +1,44 @@
+➜  xv6-labs-2025 git:(pgtbl) ✗ python3 parser.py -h
+usage: parser.py [-h] [-pte PTE | -va VA] [--explain {pte,va}]
+
+Parse a PTE or VA string.
+
+options:
+  -h, --help          show this help message and exit
+  -pte PTE            PTE hex string (e.g., 0x00000000217cd001)
+  -va VA              VA hex string (e.g., 0x0000003fc0000000)
+  --explain {pte,va}  Print detailed explanation of PTE or VA format
+➜  xv6-labs-2025 git:(pgtbl) ✗ python3 parser.py -va 0x3FFFFFD000
+VA(va=0x0000003fffffd000, L2=255, L1=511, L0=509, offset=0x000)
+➜  xv6-labs-2025 git:(pgtbl) ✗ python3 parser.py -pte 0x00000000217cc801
+PTE(pte=0x00000000217cc801, flags=V:1 R:0 W:0 X:0 U:0, pa=0x0000000085f32000, is_leaf=False)
+➜  xv6-labs-2025 git:(pgtbl) ✗ python3 parser.py --explain pte
+PTE (Page Table Entry) - RISC-V Sv39
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Bit Layout: [63:54] Reserved | [53:10] PPN | [9:0] Flags
+
+Flags (bit 9:0):
+Bit 0  V   Valid
+Bit 1  R   Readable
+Bit 2  W   Writable
+Bit 3  X   Executable
+Bit 4  U   User accessible
+Bit 5  G   Global
+Bit 6  A   Accessed
+Bit 7  D   Dirty
+Bit 8-9 RSW Reserved for OS
+
+Leaf vs Non-leaf:
+R|W|X == 0  → non-leaf, PPN points to next-level page table
+R|W|X != 0  → leaf, PPN points to physical page
+
+Physical Address = PPN << 12
+➜  xv6-labs-2025 git:(pgtbl) ✗ python3 parser.py --explain va 
+Virtual Address - RISC-V Sv39
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Bit Layout: [38:30] L2 | [29:21] L1 | [20:12] L0 | [11:0] Offset
+
+Each level index is 9 bits (0–511), offset is 12 bits (0–4095).
+MAXVA = 0x4000000000 (bit 38 is sign-extension guard)
+
+Page table walk: root[L2][L1][L0] → PTE → PA

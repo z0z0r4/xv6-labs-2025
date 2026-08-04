@@ -93,12 +93,12 @@ kvminithart()
 //   12..20 -- 9 bits of level-0 index.
 //    0..11 -- 12 bits of byte offset within the page.
 pte_t *
-walk(pagetable_t pagetable, uint64 va, int alloc)
+walk(pagetable_t pagetable, uint64 va, int alloc, int target_level)
 {
   if(va >= MAXVA)
     panic("walk");
 
-  for(int level = 2; level > 0; level--) {
+  for(int level = 2; level > target_level; level--) {
     pte_t *pte = &pagetable[PX(level, va)];
     if(*pte & PTE_V) {
       pagetable = (pagetable_t)PTE2PA(*pte);
@@ -114,7 +114,18 @@ walk(pagetable_t pagetable, uint64 va, int alloc)
       *pte = PA2PTE(pagetable) | PTE_V;
     }
   }
-  return &pagetable[PX(0, va)];
+  return &pagetable[PX(target_level, va)];
+}
+
+int
+is_super_page(pagetable_t pagetable, uint64 va)
+{
+  pte_t *pte = walk(pagetable, va, 0, 1);
+  
+  if (pte && (*pte & PTE_V) && PTE_LEAF(*pte)) {
+    return 1;
+  }
+  return 0;
 }
 
 // Look up a virtual address, return the physical address,
@@ -129,7 +140,7 @@ walkaddr(pagetable_t pagetable, uint64 va)
   if(va >= MAXVA)
     return 0;
 
-  pte = walk(pagetable, va, 0);
+  pte = walk(pagetable, va, 0, 0);
   if(pte == 0)
     return 0;
   if((*pte & PTE_V) == 0)
@@ -142,9 +153,48 @@ walkaddr(pagetable_t pagetable, uint64 va)
 
 
 #if defined(LAB_PGTBL) || defined(SOL_MMAP) || defined(SOL_COW)
+/* 
+page table 0x0000000087f22000
+ ..0x0000000000000000: pte 0x0000000021fc7801 pa 0x0000000087f1e000
+ .. ..0x0000000000000000: pte 0x0000000021fc7401 pa 0x0000000087f1d000
+ .. .. ..0x0000000000000000: pte 0x0000000021fc7c5b pa 0x0000000087f1f000
+ .. .. ..0x0000000000001000: pte 0x0000000021fc705b pa 0x0000000087f1c000
+ .. .. ..0x0000000000002000: pte 0x0000000021fc6cd7 pa 0x0000000087f1b000
+ .. .. ..0x0000000000003000: pte 0x0000000021fc6807 pa 0x0000000087f1a000
+ .. .. ..0x0000000000004000: pte 0x0000000021fc64d7 pa 0x0000000087f19000
+ ..0x0000003fc0000000: pte 0x0000000021fc8401 pa 0x0000000087f21000
+ .. ..0x0000003fffe00000: pte 0x0000000021fc8001 pa 0x0000000087f20000
+ .. .. ..0x0000003fffffd000: pte 0x0000000021fd4813 pa 0x0000000087f52000
+ .. .. ..0x0000003fffffe000: pte 0x0000000021fd00c7 pa 0x0000000087f40000
+ .. .. ..0x0000003ffffff000: pte 0x0000000020001c4b pa 0x0000000080007000
+*/
+
+void vmprint_helper(pagetable_t pagetable, int level, uint64 base_va) {
+  for (int idx = 0; idx < 512; idx++) {
+    pte_t pte = pagetable[idx];
+    if (pte & PTE_V) {
+      uint64 pa = PTE2PA(pte);
+      uint64 va = base_va | ((uint64) idx << PXSHIFT(level));
+      if(level == 2)
+        printf(" ..");
+      else if(level == 1)
+        printf(" .. ..");
+      else if(level == 0)
+        printf(" .. .. ..");
+
+      printf("%p: pte %p pa %p\n", (void*)va, (void*)pte, (void*)pa);
+
+      if (!PTE_LEAF(pte)) {
+        vmprint_helper((pagetable_t) PTE2PA(pte), level-1, va);
+      }
+    }
+  }
+}
+
 void
 vmprint(pagetable_t pagetable) {
-  // your code here
+  printf("page table %p\n", pagetable);
+  vmprint_helper(pagetable, 2, 0);
 }
 #endif
 
@@ -156,7 +206,7 @@ vmprint(pagetable_t pagetable) {
 void
 kvmmap(pagetable_t kpgtbl, uint64 va, uint64 pa, uint64 sz, int perm)
 {
-  if(mappages(kpgtbl, va, sz, pa, perm) != 0)
+  if(mappages(kpgtbl, va, sz, pa, perm, 0) != 0)
     panic("kvmmap");
 }
 
@@ -166,32 +216,38 @@ kvmmap(pagetable_t kpgtbl, uint64 va, uint64 pa, uint64 sz, int perm)
 // Returns 0 on success, -1 if walk() couldn't
 // allocate a needed page-table page.
 int
-mappages(pagetable_t pagetable, uint64 va, uint64 size, uint64 pa, int perm)
+mappages(pagetable_t pagetable, uint64 va, uint64 size, uint64 pa, int perm, int super)
 {
   uint64 a, last;
   pte_t *pte;
 
-  if((va % PGSIZE) != 0)
+
+  uint64 sz = PGSIZE;
+  if (super) {
+    sz = SUPERPGSIZE;
+  }
+
+  if((va % sz) != 0)
     panic("mappages: va not aligned");
 
-  if((size % PGSIZE) != 0)
+  if((size % sz) != 0)
     panic("mappages: size not aligned");
 
   if(size == 0)
     panic("mappages: size");
   
   a = va;
-  last = va + size - PGSIZE;
+  last = va + size - sz;
   for(;;){
-    if((pte = walk(pagetable, a, 1)) == 0)
+    if((pte = walk(pagetable, a, 1, super)) == 0)
       return -1;
     if(*pte & PTE_V)
       panic("mappages: remap");
     *pte = PA2PTE(pa) | perm | PTE_V;
     if(a == last)
       break;
-    a += PGSIZE;
-    pa += PGSIZE;
+    a += sz;
+    pa += sz;
   }
   return 0;
 }
@@ -223,17 +279,49 @@ uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
     panic("uvmunmap: not aligned");
 
   for(a = va; a < va + npages*PGSIZE; a += sz){
-    if((pte = walk(pagetable, a, 0)) == 0) // leaf page table entry allocated?
+    uint64 super_page_addr = SUPERPGROUNDDOWN(a);
+    if (is_super_page(pagetable, super_page_addr) && super_page_addr != a) {
+      // a is a part of super page, but not page head, split it
+      pte = walk(pagetable, super_page_addr, 0, 1);
+      pte_t *new_l0 = (pte_t*)kalloc();
+      if (new_l0 == 0)
+        panic("uvmunmap: kalloc OOM");
+      memset(new_l0, 0, PGSIZE);
+
+      uint flags = PTE_FLAGS(*pte);
+
+      uint64 sppa = PTE2PA(*pte);
+
+      for(int i = 0; i < 512; i++){
+        new_l0[i] = PA2PTE(sppa + i * PGSIZE) | flags;
+      }
+
+      *pte = PA2PTE(new_l0) | PTE_V;
+      sz = 0; 
+      continue;
+    }
+
+    if((pte = walk(pagetable, a, 0, 0)) == 0) // leaf page table entry allocated?
       continue;
     if((*pte & PTE_V) == 0)  // has physical page been allocated?
       continue;
-    sz = PGSIZE;
+
     if(PTE_FLAGS(*pte) == PTE_V)
       panic("uvmunmap: not a leaf");
-    if(do_free){
-      uint64 pa = PTE2PA(*pte);
-      kfree((void*)pa);
+
+    uint64 pa = PTE2PA(*pte);
+    if (is_super_page(pagetable, a)) {
+      sz = SUPERPGSIZE;
+      if(do_free){
+        superfree((void*)pa);
+      }
+    } else {
+      sz = PGSIZE;
+      if(do_free){
+        kfree((void*)pa);
+      }
     }
+
     *pte = 0;
   }
 }
@@ -246,23 +334,67 @@ uvmalloc(pagetable_t pagetable, uint64 oldsz, uint64 newsz, int xperm)
 {
   char *mem;
   uint64 a;
-  int sz;
 
   if(newsz < oldsz)
     return oldsz;
 
   oldsz = PGROUNDUP(oldsz);
-  for(a = oldsz; a < newsz; a += sz){
-    sz = PGSIZE;
+  a = oldsz;
+
+  // Support super page
+  uint64 super_start = SUPERPGROUNDUP(a);
+  if (super_start > newsz) {
+    // just 4K page, no super page
+    super_start = PGROUNDUP(newsz);
+  }
+
+  // Head
+  for (; a < super_start; a += PGSIZE) {
     mem = kalloc();
-    if(mem == 0){
+    if (mem == 0) {
       uvmdealloc(pagetable, a, oldsz);
       return 0;
     }
 #ifndef LAB_SYSCALL
-    memset(mem, 0, sz);
- #endif
-    if(mappages(pagetable, a, sz, (uint64)mem, PTE_R|PTE_U|xperm) != 0){
+    memset(mem, 0, PGSIZE);
+#endif
+    if (mappages(pagetable, a, PGSIZE, (uint64)mem, PTE_R | PTE_U | xperm, 0) != 0) {
+      kfree(mem);
+      uvmdealloc(pagetable, a, oldsz);
+      return 0;
+    }
+  }
+
+  // Super
+  uint64 super_end = a + ((PGROUNDUP(newsz) - a) / SUPERPGSIZE) * SUPERPGSIZE;
+  for (; a < super_end; a += SUPERPGSIZE) {
+    mem = superalloc();
+    if (mem == 0) {
+      // TODO: FallBack 4K Page
+      uvmdealloc(pagetable, a, oldsz);
+      return 0;
+    }
+#ifndef LAB_SYSCALL
+    memset(mem, 0, SUPERPGSIZE);
+#endif
+    if (mappages(pagetable, a, SUPERPGSIZE, (uint64)mem, PTE_R | PTE_U | xperm, 1) != 0) {
+      superfree(mem);
+      uvmdealloc(pagetable, a, oldsz);
+      return 0;
+    }
+  }
+
+  // Tail
+  for (; a < newsz; a += PGSIZE) {
+    mem = kalloc();
+    if (mem == 0) {
+      uvmdealloc(pagetable, a, oldsz);
+      return 0;
+    }
+#ifndef LAB_SYSCALL
+    memset(mem, 0, PGSIZE);
+#endif
+    if (mappages(pagetable, a, PGSIZE, (uint64)mem, PTE_R | PTE_U | xperm, 0) != 0) {
       kfree(mem);
       uvmdealloc(pagetable, a, oldsz);
       return 0;
@@ -336,20 +468,34 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
   int szinc = PGSIZE;
 
   for(i = 0; i < sz; i += szinc){
-    if((pte = walk(old, i, 0)) == 0)
+    if((pte = walk(old, i, 0, 0)) == 0)
       continue;
     if((*pte & PTE_V) == 0) {
       continue;
     }
-    szinc = PGSIZE;
+
     pa = PTE2PA(*pte);
     flags = PTE_FLAGS(*pte);
-    if((mem = kalloc()) == 0)
-      goto err;
-    memmove(mem, (char*)pa, PGSIZE);
-    if(mappages(new, i, PGSIZE, (uint64)mem, flags) != 0){
-      kfree(mem);
-      goto err;
+
+    if (is_super_page(old, i)) {
+      if ((mem = superalloc()) == 0)
+        goto err;
+
+      memmove(mem, (char*)pa, SUPERPGSIZE);
+      if (mappages(new, i, SUPERPGSIZE, (uint64)mem, flags, 1) != 0) {
+        superfree(mem);
+        goto err;
+      }
+      szinc = SUPERPGSIZE;
+    } else {
+      szinc = PGSIZE;
+      if((mem = kalloc()) == 0)
+        goto err;
+      memmove(mem, (char*)pa, PGSIZE);
+      if(mappages(new, i, PGSIZE, (uint64)mem, flags, 0) != 0){
+        kfree(mem);
+        goto err;
+      }
     }
   }
   return 0;
@@ -366,7 +512,7 @@ uvmclear(pagetable_t pagetable, uint64 va)
 {
   pte_t *pte;
   
-  pte = walk(pagetable, va, 0);
+  pte = walk(pagetable, va, 0, 0);
   if(pte == 0)
     panic("uvmclear");
   *pte &= ~PTE_U;
@@ -393,7 +539,7 @@ copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len)
       }
     }
 
-    if((pte = walk(pagetable, va0, 0)) == 0) {
+    if((pte = walk(pagetable, va0, 0, 0)) == 0) {
       // printf("copyout: pte should exist %lx %ld\n", dstva, len);
       return -1;
     }
@@ -510,7 +656,7 @@ vmfault(pagetable_t pagetable, uint64 va, int read)
   if(mem == 0)
     return 0;
   memset((void *) mem, 0, PGSIZE);
-  if (mappages(p->pagetable, va, PGSIZE, mem, PTE_W|PTE_U|PTE_R) != 0) {
+  if (mappages(p->pagetable, va, PGSIZE, mem, PTE_W|PTE_U|PTE_R, 0) != 0) {
     kfree((void *)mem);
     return 0;
   }
@@ -519,7 +665,7 @@ vmfault(pagetable_t pagetable, uint64 va, int read)
 
 int
 ismapped(pagetable_t pagetable, uint64 va) {
-  pte_t *pte = walk(pagetable, va, 0);
+  pte_t *pte = walk(pagetable, va, 0, 0);
   if (pte == 0) {
     return 0;
   }
@@ -534,6 +680,6 @@ ismapped(pagetable_t pagetable, uint64 va) {
 #ifdef LAB_PGTBL
 pte_t*
 pgpte(pagetable_t pagetable, uint64 va) {
-  return walk(pagetable, va, 0);
+  return walk(pagetable, va, 0, 0);
 }
 #endif
