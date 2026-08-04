@@ -370,9 +370,25 @@ uvmalloc(pagetable_t pagetable, uint64 oldsz, uint64 newsz, int xperm)
   for (; a < super_end; a += SUPERPGSIZE) {
     mem = superalloc();
     if (mem == 0) {
-      // TODO: FallBack 4K Page
-      uvmdealloc(pagetable, a, oldsz);
-      return 0;
+      // // TODO: FallBack 4K Page
+      // uvmdealloc(pagetable, a, oldsz);
+      // return 0;
+      for (uint64 b = a; b < a + SUPERPGSIZE; b += PGSIZE) {
+        mem = kalloc();
+        if (mem == 0) {
+          uvmdealloc(pagetable, b, oldsz);
+          return 0;
+        }
+#ifndef LAB_SYSCALL
+        memset(mem, 0, PGSIZE);
+#endif
+        if (mappages(pagetable, b, PGSIZE, (uint64)mem, PTE_R | PTE_U | xperm, 0) != 0) {
+          kfree(mem);
+          uvmdealloc(pagetable, b, oldsz);
+          return 0;
+        }
+      }
+      continue;
     }
 #ifndef LAB_SYSCALL
     memset(mem, 0, SUPERPGSIZE);
