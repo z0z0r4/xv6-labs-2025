@@ -81,8 +81,16 @@ usertrap(void)
     kexit(-1);
 
   // give up the CPU if this is a timer interrupt.
-  if(which_dev == 2)
+  if(which_dev == 2) {
+    p->passed_ticks += 1;
+    if (p->alarm_interval > 0 && p->passed_ticks >= p->alarm_interval && !p->alarming) {
+      memmove(p->alarm_trapframe, p->trapframe, sizeof(struct trapframe));
+      p->alarming = 1;
+      p->passed_ticks = 0;
+      p->trapframe->epc = (uint64) p->alarm_handler;
+    }
     yield();
+  }
 
   prepare_return();
 

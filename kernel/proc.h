@@ -47,22 +47,22 @@ struct trapframe {
   /*  24 */ uint64 epc;           // saved user program counter
   /*  32 */ uint64 kernel_hartid; // saved kernel tp
   /*  40 */ uint64 ra;
-  /*  48 */ uint64 sp;
+  /*  48 */ uint64 sp; // stack
   /*  56 */ uint64 gp;
   /*  64 */ uint64 tp;
   /*  72 */ uint64 t0;
   /*  80 */ uint64 t1;
   /*  88 */ uint64 t2;
-  /*  96 */ uint64 s0;
+  /*  96 */ uint64 s0; // frame pointer
   /* 104 */ uint64 s1;
-  /* 112 */ uint64 a0;
+  /* 112 */ uint64 a0; // a0 -> a6 Argument Registers
   /* 120 */ uint64 a1;
   /* 128 */ uint64 a2;
   /* 136 */ uint64 a3;
   /* 144 */ uint64 a4;
   /* 152 */ uint64 a5;
   /* 160 */ uint64 a6;
-  /* 168 */ uint64 a7;
+  /* 168 */ uint64 a7; // System Call Number
   /* 176 */ uint64 s2;
   /* 184 */ uint64 s3;
   /* 192 */ uint64 s4;
@@ -104,4 +104,10 @@ struct proc {
   struct file *ofile[NOFILE];  // Open files
   struct inode *cwd;           // Current directory
   char name[16];               // Process name (debugging)
+
+  uint alarm_interval;
+  uint passed_ticks;
+  uint64 alarm_handler;
+  int alarming;
+  struct trapframe *alarm_trapframe;
 };
