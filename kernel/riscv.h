@@ -355,11 +355,20 @@ typedef uint64 *pagetable_t; // 512 PTEs
 #define PGROUNDUP(sz)  (((sz)+PGSIZE-1) & ~(PGSIZE-1))
 #define PGROUNDDOWN(a) (((a)) & ~(PGSIZE-1))
 
+// 63       54 53                    10 9 8 7 6 5 4 3 2 1 0
+// +----------+------------------------+---+-+-+-+-+-+-+-+-+
+// | Reserved |      PPN[2:0]          |RSW|D|A|G|U|X|W|R|V|
+// +----------+------------------------+---+-+-+-+-+-+-+-+-+
+//               [53:28][27:19][18:10]
+
 #define PTE_V (1L << 0) // valid
 #define PTE_R (1L << 1)
 #define PTE_W (1L << 2)
 #define PTE_X (1L << 3)
 #define PTE_U (1L << 4) // user can access
+
+// COW Flag
+#define PTE_COW (1L << 8)
 
 // shift a physical address to the right place for a PTE.
 #define PA2PTE(pa) ((((uint64)pa) >> 12) << 10)

@@ -68,9 +68,20 @@ usertrap(void)
     syscall();
   } else if((which_dev = devintr()) != 0){
     // ok
-  } else if((r_scause() == 15 || r_scause() == 13) &&
-            vmfault(p->pagetable, r_stval(), (r_scause() == 13)? 1 : 0) != 0) {
-    // page fault on lazily-allocated page
+  } else if(r_scause() == 13) {
+    // scause = 13 -> Load page fault -> lazy alloc
+    if(vmfault(p->pagetable, r_stval(), 1) == 0) {
+        p->killed = 1;
+    }
+  } else if(r_scause() == 15) {
+    // scause = 15 -> Write page fault -> lazy alloc or COW fault
+    uint64 va = r_stval();
+    if(cow_alloc(p->pagetable, va) == 0) {
+        // Not COW fault，try lazy alloc
+        if(vmfault(p->pagetable, va, 0) == 0) {
+            p->killed = 1;
+        }
+    }
   } else {
     printf("usertrap(): unexpected scause 0x%lx pid=%d\n", r_scause(), p->pid);
     printf("            sepc=0x%lx stval=0x%lx\n", r_sepc(), r_stval());
