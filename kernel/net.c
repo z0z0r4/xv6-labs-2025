@@ -17,14 +17,48 @@ static uint32 local_ip = MAKE_IP_ADDR(10, 0, 2, 15);
 // qemu host's ethernet address.
 static uint8 host_mac[ETHADDR_LEN] = { 0x52, 0x55, 0x0a, 0x00, 0x02, 0x02 };
 
+
+// Allocate pages for each pakcage, and store pointer in binder
+struct binder
+{
+  int port;
+  char *packages[MAXPACKAGES];
+  int head;
+  int tail;
+};
+
+static struct binder binders[MAXBINDERS];
+
 static struct spinlock netlock;
 
 void
 netinit(void)
 {
   initlock(&netlock, "netlock");
+  for (int i = 0; i < MAXBINDERS; i++)  {
+    binders[i].port = -1;
+    binders[i].head = binders[i].tail = 0;
+    for (int j = 0; j < MAXPACKAGES; j++) {
+      binders[i].packages[j] = 0; 
+    }
+  }
 }
 
+
+// Find binder by port
+// !!! Unsafe, acquire lock by caller
+// If port is -1, find empty binder
+// return -1 if not found
+int
+find_binder(int port) {
+  int idx;
+  for (idx = 0; idx < MAXBINDERS; idx++) {
+    if (binders[idx].port == port) {
+      return idx;
+    }
+  }
+  return -1;
+}
 
 //
 // bind(int port)
@@ -34,11 +68,34 @@ netinit(void)
 uint64
 sys_bind(void)
 {
-  //
-  // Your code here.
-  //
+  int port;
 
-  return -1;
+  argint(0, &port);
+
+  acquire(&netlock);
+
+  int i = find_binder(port);
+  if (i != -1) {
+    release(&netlock);
+    return 0;
+  }
+
+  i = find_binder(-1);
+
+  if (i == -1)  {
+    panic("bind: no enough binder");
+  }
+
+  binders[i].port = port;
+  while (binders[i].head != binders[i].tail) {
+    kfree(binders[i].packages[binders[i].head]);
+    binders[i].head = (binders[i].head + 1) % MAXPACKAGES;
+  }
+  binders[i].head = binders[i].tail = 0;
+
+  release(&netlock);
+
+  return 0;
 }
 
 //
@@ -52,6 +109,28 @@ sys_unbind(void)
   //
   // Optional: Your code here.
   //
+
+  int port;
+
+  argint(0, &port);
+
+  acquire(&netlock);
+
+  int i = find_binder(port);
+
+  if (i == -1)  {
+    panic("unbind: no such binder");
+  }
+
+  while (binders[i].head != binders[i].tail) {
+    kfree(binders[i].packages[binders[i].head]);
+    binders[i].head = (binders[i].head + 1) % MAXPACKAGES;
+  }
+  
+  binders[i].port = -1;
+  binders[i].head = binders[i].tail = 0;
+
+  release(&netlock);
 
   return 0;
 }
@@ -74,10 +153,61 @@ sys_unbind(void)
 uint64
 sys_recv(void)
 {
-  //
-  // Your code here.
-  //
-  return -1;
+  struct proc *p = myproc();
+  int dport;
+  uint64 src;
+  uint64 sport;
+  uint64 buf;
+  int maxlen;
+
+  argint(0, &dport);
+  argaddr(1, &src);
+  argaddr(2, &sport);
+  argaddr(3, &buf);
+  argint(4, &maxlen);
+  
+  acquire(&netlock);
+
+  int idx = find_binder(dport);
+  if (idx == -1) {
+    release(&netlock);
+    // panic("recv: bind(dport) must previously have been called");
+    return -1;
+  }
+
+  // wait if none
+  while (binders[idx].head == binders[idx].tail) {
+    sleep(&binders[idx], &netlock);
+  }
+
+  char * pkg_buf = binders[idx].packages[binders[idx].head];
+  binders[idx].head = (binders[idx].head + 1) % MAXPACKAGES;
+  release(&netlock);
+
+  // try get one package from binder queue
+  struct eth *eth_buf = (struct eth *) pkg_buf;
+  struct ip *ip_buf = (struct ip *) (eth_buf + 1);
+  struct udp *udp_buf = (struct udp *) (ip_buf + 1);
+  char * payload_buf = (char *) (udp_buf + 1);
+
+  int src_addr = ntohl(ip_buf->ip_src);
+  short src_port = ntohs(udp_buf->sport);
+  
+  uint16 len = ntohs(udp_buf->ulen) - sizeof(struct udp);
+  len = len > maxlen ? maxlen: len;
+
+  if (copyout(p->pagetable, src, (char *)&src_addr, sizeof(src_addr)) < 0 ||
+      copyout(p->pagetable, sport, (char *)&src_port, sizeof(src_port)) < 0 ||
+      copyout(p->pagetable, buf, payload_buf, len) < 0
+    ) {
+    kfree(eth_buf);
+    printf("recv: copyout failed\n");
+    return -1;
+  }
+  
+  kfree(eth_buf);
+
+  return len;
 }
 
 // This code is lifted from FreeBSD's ping.c, and is copyright by the Regents
@@ -192,6 +322,43 @@ ip_rx(char *buf, int len)
   // Your code here.
   //
   
+  struct eth *eth = (struct eth * )buf;
+  struct ip *ip = (struct ip *) (eth + 1);
+  
+  if (ip->ip_p != IPPROTO_UDP) {
+    // drop
+    kfree(buf);
+    return;
+  }
+
+  // udp package
+  struct udp *udp = (struct udp *)(ip + 1);
+  uint16 dport = ntohs(udp->dport);
+
+  acquire(&netlock);
+
+  int i = find_binder(dport);
+  if (i == -1) {
+    // drop
+    kfree(buf);
+    release(&netlock);
+    return;
+  }
+
+  if ((binders[i].tail + 1) % MAXPACKAGES == binders[i].head) {
+    // packages are full
+    kfree(buf);
+    release(&netlock);
+    return;
+  }
+
+  // has enough space to store package
+  binders[i].packages[binders[i].tail] = buf;
+  binders[i].tail = (binders[i].tail + 1) % MAXPACKAGES;
+
+  wakeup(&binders[i]);
+
+  release(&netlock);
 }
 
 //

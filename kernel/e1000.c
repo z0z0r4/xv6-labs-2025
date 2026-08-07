@@ -105,7 +105,29 @@ e1000_transmit(char *buf, int len)
   // so that the caller knows to free buf.
   //
 
+  acquire(&e1000_lock);    
+  uint32 idx = regs[E1000_TDT];
+  struct tx_desc *desc = &tx_ring[idx];
   
+  if (!(desc->status & E1000_TXD_STAT_DD)) {
+    release(&e1000_lock);
+    return -1;
+  }
+
+  if (desc->addr != 0) {
+    kfree((void *) desc->addr);
+  }
+
+  // Set the necessary cmd flags (look at Section 3.3 in the E1000 manual).
+  desc->addr = (uint64) buf;
+  desc->length = len;
+  desc->status = 0;
+  desc->cmd = E1000_TXD_CMD_EOP | E1000_TXD_CMD_RS;
+
+  regs[E1000_TDT] = (idx + 1) % TX_RING_SIZE;
+
+  release(&e1000_lock);
+
   return 0;
 }
 
@@ -118,7 +140,38 @@ e1000_recv(void)
   // Check for packets that have arrived from the e1000
   // Create and deliver a buf for each packet (using net_rx()).
   //
+  acquire(&e1000_lock);
 
+  while (1) {
+    uint32 idx = (regs[E1000_RDT] + 1) % RX_RING_SIZE;
+    struct rx_desc *desc = &rx_ring[idx];
+    
+    if (!(desc->status & E1000_RXD_STAT_DD)) {
+      break;
+    }
+    
+    char *new_buf = kalloc();
+    if (!new_buf) {
+      panic("e1000_recv: kalloc failed");
+    }
+
+    char *old_buf = (char *)desc->addr;
+    int len = desc->length;
+    
+    // replace buffer
+    desc->addr = (uint64)new_buf;
+    desc->status = 0;
+    
+    // update RDT
+    regs[E1000_RDT] = idx;
+    
+    // net_rx will do e1000_transmit, dead lock
+    release(&e1000_lock);
+    net_rx(old_buf, len);
+    acquire(&e1000_lock);
+  }
+
+  release(&e1000_lock);
 }
 
 void

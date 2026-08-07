@@ -125,3 +125,6 @@ struct dns_data {
   uint32 ttl;
   uint16 len;
 } __attribute__((packed));
+
+#define MAXPACKAGES 16
+#define MAXBINDERS 255
