@@ -18,16 +18,27 @@ struct run {
   struct run *next;
 };
 
-struct {
+struct kmem {
   struct spinlock lock;
   struct run *freelist;
-} kmem;
+};
+
+static struct kmem kmems[NCPU];
 
 void
 kinit()
 {
-  initlock(&kmem.lock, "kmem");
-  freerange(end, (void*)PHYSTOP);
+  // uint64 patch_size = ((uint64)PHYSTOP - (uint64)end) / NCPU;
+  for (int i = 0; i < NCPU; i++) {
+    char lock_name[32];
+    snprintf(lock_name, sizeof(lock_name) - 1, "kem_%d", i);
+    lock_name[31] = '\0';
+    initlock(&kmems[i].lock, lock_name);
+    // uint64 start = (uint64)end + i * patch_size;
+    // uint64 stop = (i == NCPU - 1) ? PHYSTOP : (start + patch_size);
+    // freerange((void *)start, (void*)stop);
+  }
+  freerange(end, (void *)PHYSTOP);
 }
 
 void
@@ -56,10 +67,16 @@ kfree(void *pa)
 
   r = (struct run*)pa;
 
-  acquire(&kmem.lock);
-  r->next = kmem.freelist;
-  kmem.freelist = r;
-  release(&kmem.lock);
+  push_off();
+  int id = cpuid();
+  pop_off();
+
+  // printf("kfree: cpuid %d", id);
+
+  acquire(&kmems[id].lock);
+  r->next = kmems[id].freelist;
+  kmems[id].freelist = r;
+  release(&kmems[id].lock);
 }
 
 // Allocate one 4096-byte page of physical memory.
@@ -70,11 +87,33 @@ kalloc(void)
 {
   struct run *r;
 
-  acquire(&kmem.lock);
-  r = kmem.freelist;
-  if(r)
-    kmem.freelist = r->next;
-  release(&kmem.lock);
+  push_off();
+  int id = cpuid();
+  pop_off();
+
+  acquire(&kmems[id].lock);
+  r = kmems[id].freelist;
+  if(r) {
+    kmems[id].freelist = r->next;
+  }
+  release(&kmems[id].lock);
+
+
+  if (!r) {
+    // stealing page
+    for (int target_cpuid = 0; target_cpuid < NCPU; target_cpuid++) {
+      if (target_cpuid == id) continue;
+      
+      acquire(&kmems[target_cpuid].lock);
+      r = kmems[target_cpuid].freelist;
+      if (r) {
+          kmems[target_cpuid].freelist = r->next;
+          release(&kmems[target_cpuid].lock);
+          break; // Got it, exit stealing
+      }
+      release(&kmems[target_cpuid].lock);
+    }
+  }
 
   if(r)
     memset((char*)r, 5, PGSIZE); // fill with junk
