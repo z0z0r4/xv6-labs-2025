@@ -405,8 +405,8 @@ ireclaim(int dev)
 static uint
 bmap(struct inode *ip, uint bn)
 {
-  uint addr, *a;
-  struct buf *bp;
+  uint addr, *a, *da;
+  struct buf *bp, *dbp;
 
   if(bn < NDIRECT){
     if((addr = ip->addrs[bn]) == 0){
@@ -440,6 +440,54 @@ bmap(struct inode *ip, uint bn)
     return addr;
   }
 
+  // bn >= NDIRECT + NINDIRECT, look at doubly indirect block
+  bn -= NINDIRECT;
+
+  if (bn < NDINDIRECT) {
+    // Load doubly indirect block, allocating if necessary.
+    if ((addr = ip->addrs[NDIRECT + 1]) == 0) {
+      // alloc doubly-indirect block
+      addr = balloc(ip->dev);
+      if (addr == 0)
+        return 0;
+      ip->addrs[NDIRECT + 1] = addr;
+    }
+    dbp = bread(ip->dev, addr);
+    da = (uint*)dbp->data;
+
+    uint da_idx = bn / NINDIRECT;
+    uint a_idx = bn % NINDIRECT;
+
+    if ((addr = da[da_idx]) == 0) {
+      // alloc indirect block
+      addr = balloc(ip->dev);
+      if (addr == 0) {
+        // remember to release dbp
+        brelse(dbp);
+        return 0;
+      }
+      da[da_idx] = addr;
+      log_write(dbp);
+    }
+
+    // remember to release dbp
+    brelse(dbp);
+
+    // now addr is indirect block
+    bp = bread(ip->dev, addr);
+    a = (uint*)bp->data;
+    if((addr = a[a_idx]) == 0){
+      // alloc data block
+      addr = balloc(ip->dev);
+      if(addr){
+        a[a_idx] = addr;
+        log_write(bp);
+      }
+    }
+    brelse(bp);
+    return addr;
+  }
+
   panic("bmap: out of range");
 }
 
@@ -449,8 +497,8 @@ void
 itrunc(struct inode *ip)
 {
   int i, j;
-  struct buf *bp;
-  uint *a;
+  struct buf *bp, *dbp;
+  uint *a, *da;
 
   for(i = 0; i < NDIRECT; i++){
     if(ip->addrs[i]){
@@ -469,6 +517,35 @@ itrunc(struct inode *ip)
     brelse(bp);
     bfree(ip->dev, ip->addrs[NDIRECT]);
     ip->addrs[NDIRECT] = 0;
+  }
+
+  // release doubly-indirect block
+  if(ip->addrs[NDIRECT + 1]){
+    dbp = bread(ip->dev, ip->addrs[NDIRECT + 1]);
+    da = (uint*)dbp->data;
+
+    for(i = 0; i < NINDIRECT; i++){
+      if(da[i]){
+        // read level-1 index block
+        bp = bread(ip->dev, da[i]);
+        a = (uint*)bp->data;
+
+        // release all data block under this level-1 index block
+        for(j = 0; j < NINDIRECT; j++){
+          if(a[j])
+            bfree(ip->dev, a[j]);
+        }
+        brelse(bp);
+
+        // release level-1 index block itself
+        bfree(ip->dev, da[i]);
+      }
+    }
+    brelse(dbp);
+
+    // release doubly-indirect block itself
+    bfree(ip->dev, ip->addrs[NDIRECT + 1]);
+    ip->addrs[NDIRECT + 1] = 0;
   }
 
   ip->size = 0;
@@ -497,24 +574,37 @@ readi(struct inode *ip, int user_dst, uint64 dst, uint off, uint n)
   uint tot, m;
   struct buf *bp;
 
+  // make sure offset in range of inode size
   if(off > ip->size || off + n < off)
     return 0;
+
+  // fix too large n
   if(off + n > ip->size)
     n = ip->size - off;
 
+  
   for(tot=0; tot<n; tot+=m, off+=m, dst+=m){
+    // get target block addr by offset
     uint addr = bmap(ip, off/BSIZE);
     if(addr == 0)
       break;
+
+    // read block, get buf
+    // bread will lock the block
     bp = bread(ip->dev, addr);
+
+    // length to read from target block
     m = min(n - tot, BSIZE - off%BSIZE);
     if(either_copyout(user_dst, dst, bp->data + (off % BSIZE), m) == -1) {
       brelse(bp);
       tot = -1;
       break;
     }
+    // need to brelse after bread
     brelse(bp);
   }
+
+  // read tot length finally
   return tot;
 }
 
@@ -706,6 +796,7 @@ namex(char *path, int nameiparent, char *name)
   return ip;
 }
 
+// Get inode by path
 struct inode*
 namei(char *path)
 {
@@ -713,6 +804,8 @@ namei(char *path)
   return namex(path, 0, name);
 }
 
+
+// Get parent dir inode by path, and set child name
 struct inode*
 nameiparent(char *path, char *name)
 {
