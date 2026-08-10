@@ -5,6 +5,12 @@
 #include "spinlock.h"
 #include "proc.h"
 #include "defs.h"
+#include "fs.h"
+#include "sleeplock.h"
+#include "file.h"
+#include "fcntl.h"
+
+#define min(a, b) ((a) < (b) ? (a) : (b))
 
 struct cpu cpus[NCPU];
 
@@ -140,6 +146,16 @@ found:
     return 0;
   }
 
+  // Clear mmap vma
+  for (int i = 0; i < MAX_VMAS; i++) {
+    p->vmas[i].start = 0;
+    p->vmas[i].sz = 0;
+    p->vmas[i].prot = 0;
+    p->vmas[i].flags = 0;
+    p->vmas[i].file = 0;
+    p->vmas[i].offset = 0;
+  }
+
   // Set up new context to start executing at forkret,
   // which returns to user space.
   memset(&p->context, 0, sizeof(p->context));
@@ -158,6 +174,14 @@ freeproc(struct proc *p)
   if(p->trapframe)
     kfree((void*)p->trapframe);
   p->trapframe = 0;
+
+  // Free all vma
+  for (int i = 0; i < MAX_VMAS; i++) {
+    if (p->vmas[i].start != 0) {
+      unmap_helper(p, p->vmas[i].start, p->vmas[i].sz);
+    }
+  }
+
   if(p->pagetable)
     proc_freepagetable(p->pagetable, p->sz);
   p->pagetable = 0;
@@ -285,6 +309,14 @@ kfork(void)
       np->ofile[i] = filedup(p->ofile[i]);
   np->cwd = idup(p->cwd);
 
+  // Copy vma and increment reference counts on open files in vma
+  for (int i = 0; i < MAX_VMAS; i++) {
+    np->vmas[i] = p->vmas[i];
+    if (np->vmas[i].start != 0 && np->vmas[i].file != 0) {
+      np->vmas[i].file = filedup(np->vmas[i].file);
+    }
+  }
+
   safestrcpy(np->name, p->name, sizeof(p->name));
 
   pid = np->pid;
@@ -334,6 +366,13 @@ kexit(int status)
       struct file *f = p->ofile[fd];
       fileclose(f);
       p->ofile[fd] = 0;
+    }
+  }
+
+  // Close all vma files
+  for (int i = 0; i < MAX_VMAS; i++) {
+    if (p->vmas[i].start != 0) {
+      unmap_helper(p, p->vmas[i].start, p->vmas[i].sz);
     }
   }
 
@@ -684,4 +723,151 @@ procdump(void)
     printf("%d %s %s", p->pid, state, p->name);
     printf("\n");
   }
+}
+
+int find_vma(struct proc *p, uint64 addr) {
+  for (int i = 0; i < MAX_VMAS; i++) {
+    if (p->vmas[i].start == 0) {
+      continue; // empty vma slot
+    }
+    if (addr >= p->vmas[i].start && addr < p->vmas[i].start + p->vmas[i].sz) {
+      return i; // found the vma index
+    }
+    // printf("find_vma: addr %p not in VMA %d (start: %p, size: %d)\n", (void*)addr, i, (void*)p->vmas[i].start, p->vmas[i].sz);
+  }
+  return -1; // no valid vma found
+}
+
+int writeback_range(struct proc *p, uint64 start, uint64 end, struct vma *vma) {
+  if(vma == 0 || vma->start == 0 || vma->sz == 0) {
+    // printf("writeback_range: invalid VMA\n");
+    return 0;
+  }
+  
+  if(!(vma->flags & MAP_SHARED)) {
+    // printf("writeback_range: VMA is not shared\n");
+    return 0;
+  }
+  
+  struct file *f = vma->file;
+
+  if (f->writable == 0) {
+    // printf("writeback_range: file is not writable\n");
+    return 0; // Cannot write back to a file that is not writable
+  }
+
+  // printf("writeback_range: writing back range %p - %p to file\n", (void*)start, (void*)end);
+
+  for(uint64 va = start; va < end; va += PGSIZE) {
+    pte_t *pte = walk(p->pagetable, va, 0);
+    if(pte == 0 || !(*pte & PTE_V))
+        continue;
+
+    uint64 pa = PTE2PA(*pte);
+    if(pa == 0)
+      continue;
+
+    uint64 file_offset = vma->offset + (va - vma->start);
+    uint64 file_size = vma->file->ip->size;
+    if (file_offset >= file_size)
+      continue;
+
+    uint64 write_len = PGSIZE;
+    if (file_offset + write_len > file_size) {
+      write_len = file_size - file_offset;
+    }
+    // printf("writeback_range: writing back page at va %p (pa %p) to file at offset %p, length %ld\n",
+            // (void*)va, (void*)pa, (void*)offset, write_len);
+    
+    struct inode *ip = f->ip;
+    begin_op();
+    ilock(ip);
+    
+    int r = writei(ip, 0, pa, file_offset, write_len);
+    
+    iunlock(ip);
+    end_op();
+
+    // printf("writeback_range: finished writing back page at va %p (pa %p) to file at offset %p, wrote %d bytes\n", (void*)va, (void*)pa, (void*)offset, r);
+    
+    if(r != write_len) {
+      // printf("writeback_range: write error, expected %ld bytes, got %d bytes\n", write_len, r);
+      return 0; // write error
+    }
+  }
+  
+  // printf("writeback_range: successfully wrote back range %p - %p to file\n", (void*)start, (void*)end);
+  return 1; // success
+}
+
+int unmap_helper(struct proc *p, uint64 addr, int len) {
+  int vma_idx = find_vma(p, addr);
+  if (vma_idx == -1) {
+    printf("munmap: no matching VMA found for addr %p\n", (void*)addr);
+    return -1; // No matching VMA found
+  }
+  struct vma *vma = &p->vmas[vma_idx];
+
+  len = min(len, vma->sz - (addr - vma->start));
+
+  uint64 start_addr = PGROUNDDOWN(addr);
+  uint64 end_addr = PGROUNDUP(addr + len);
+
+  if (vma->flags & MAP_SHARED) {
+    // struct file *f = vma->file;
+    // uint64 file_size = f->ip->size;
+    // uint64 file_end_offset = vma->offset + file_size;
+    // uint64 file_end_va = vma->start + file_end_offset;
+
+    // // write back range can't exceed the file size
+    // uint64 write_start = start_addr;
+    // uint64 write_end = end_addr;
+    // if (write_start >= file_end_va) {
+    //   panic("munmap: write range is beyond file size");
+    // } else {
+    //   if (write_end > file_end_va) {
+    //       write_end = file_end_va;
+    //       printf("munmap: truncating writeback to file size: %p -> %p\n",
+    //               (void*)end_addr, (void*)write_end);
+    //   }
+      
+    //   printf("munmap: writing back range %p - %p to disk\n",
+    //           (void*)write_start, (void*)write_end);
+    writeback_range(p, start_addr, end_addr, vma);
+    // }
+  }
+
+  int unmap_pages = (end_addr - start_addr) / PGSIZE;
+  if (unmap_pages > 0) {
+    // printf("munmap: unmapping %d pages from %p to %p\n", unmap_pages, (void*)start_addr, (void*)end_addr);
+    uvmunmap(p->pagetable, start_addr, unmap_pages, 1);
+  }
+
+  // Edit the VMA
+  if (start_addr == vma->start && end_addr == vma->start + vma->sz) {
+    // printf("munmap: unmapping entire VMA at index %d\n", vma_idx);
+    // Unmapping the entire VMA
+    fileclose(vma->file); // Decrease the reference count of the file
+    vma->start = 0;
+    vma->sz = 0;
+    vma->prot = 0;
+    vma->flags = 0;
+    vma->offset = 0;
+    vma->file = 0;
+  } else if (start_addr == vma->start) {
+    // printf("munmap: unmapping from the start of VMA at index %d\n", vma_idx);
+    // Unmapping from the start of the VMA
+    vma->start += len;
+    vma->sz -= len;
+    vma->offset += len;
+  } else if (end_addr == vma->start + vma->sz) {
+    // printf("munmap: unmapping from the end of VMA at index %d\n", vma_idx);
+    // Unmapping from the end of the VMA
+    vma->sz -= len;
+  } else {
+    // Release the pages in the middle of the VMA is unsupported in this implementation
+    panic("munmap: unmapping in the middle of a VMA is unsupported");
+  }
+
+  return 0;
 }

@@ -5,8 +5,13 @@
 #include "riscv.h"
 #include "defs.h"
 #include "spinlock.h"
+#include "sleeplock.h"
 #include "proc.h"
 #include "fs.h"
+#include "fcntl.h"
+#include "file.h"
+
+#define min(a, b) ((a) < (b) ? (a) : (b))
 
 /*
  * the kernel's page table.
@@ -455,8 +460,90 @@ vmfault(pagetable_t pagetable, uint64 va, int read)
   uint64 mem;
   struct proc *p = myproc();
 
-  if (va >= p->sz)
-    return 0;
+  // memlayout:
+  // 
+  // TRAMPOLINE
+  // TRAPFRAME
+  // MMAPBASE
+  // ...
+  // p->sz
+  // HEAP
+  // STACK
+  // DATA
+  if (va >= p->sz) {
+    // printf("vmfault: va %p is beyond process size %p\n", (void*)va, (void*)p->sz);
+    if (va > MMAPBASE) {
+      // printf("vmfault: va %p is beyond MMAPBASE %p\n", (void*)va, (void*)MMAPBASE);
+      return 0; // va is beyond the trapframe, invalid
+    }
+
+    // check vma
+    int vma_index = find_vma(p, va);
+    if (vma_index == -1) {
+      // printf("vmfault: va %p is not within any VMA\n", (void*)va);
+      return 0; // no valid vma found
+    }
+
+    struct vma* vma = &p->vmas[vma_index];
+
+    // printf("vmfault: va %p is within VMA %d (start: %p, size: %d)\n", (void*)va, vma_index, (void*)p->vmas[vma_index].start, p->vmas[vma_index].sz);
+
+    // avoid write fault and then circle mappages -> panic("mappages: remap")
+    if (!read && !(vma->prot & PROT_WRITE)) {
+      // printf("vmfault: write attempt to read-only VMA at va %p\n", (void*)va);
+      return 0;
+    }
+
+    // alloc physical memory and map it to the virtual address
+    uint64 mem = (uint64) kalloc();
+    if (mem == 0)
+      return 0; // out of physical memory
+    memset((void *) mem, 0, PGSIZE);
+
+    // printf("vmfault: allocated physical memory at %p for virtual address %p\n", (void*)mem, (void*)va);
+    
+    // prepare file data
+    uint64 file_offset = vma->offset + (va - vma->start);
+    struct file *f = vma->file;
+    int read_len = min(PGSIZE, f->ip->size - file_offset);
+
+    // printf("vmfault: reading %d bytes from file at offset %ld into physical memory at %p\n", read_len, file_offset, (void*)mem);
+
+    // read file
+    begin_op();
+    ilock(f->ip);
+    int r = readi(f->ip, 0, mem, file_offset, read_len);
+    iunlock(f->ip);
+    end_op();
+
+    if (r != read_len) {
+      // printf("vmfault: read error, expected %d bytes, got %d bytes\n", read_len, r);
+      kfree((void *)mem);
+      return 0; // read error
+    }
+
+    // write into page table
+    int pte_flags = PTE_U;
+    if (vma->prot & PROT_READ) {
+      pte_flags |= PTE_R;
+    }
+    if (vma->prot & PROT_WRITE) {
+      pte_flags |= PTE_W;
+    }
+
+    // printf("vmfault: mapping virtual address %p to physical address %p with flags %d\n", (void*)va, (void*)mem, pte_flags);
+
+    if (mappages(pagetable, va, PGSIZE, mem, pte_flags) != 0) {
+      // printf("vmfault: mappages failed for va %p to pa %p\n", (void*)va, (void*)mem);
+      kfree((void *)mem);
+      return 0; // mapping error
+    }
+
+    return mem;
+  }
+
+  // printf("vmfault: Match page fault for va %p\n", (void*)va);
+  
   va = PGROUNDDOWN(va);
   if(ismapped(pagetable, va)) {
     return 0;

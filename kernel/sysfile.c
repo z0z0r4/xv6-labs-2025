@@ -15,6 +15,7 @@
 #include "sleeplock.h"
 #include "file.h"
 #include "fcntl.h"
+#include "memlayout.h"
 
 // Fetch the nth word-sized system call argument as a file descriptor
 // and return both the descriptor and the corresponding struct file.
@@ -502,4 +503,80 @@ sys_pipe(void)
     return -1;
   }
   return 0;
+}
+
+// Return the address, or -1 if the mapping failed
+uint64
+sys_mmap(void) {
+  uint64 addr;
+  int len, prot, flags, fd, offset;
+  struct file *f;
+
+  argaddr(0, &addr); // addr is always 0 for now, meaning the kernel chooses the address
+  argint(1, &len);
+  argint(2, &prot);
+  argint(3, &flags);
+  argfd(4, &fd, &f);
+  argint(5, &offset);
+
+  if (!f->writable && (prot & PROT_WRITE) && (flags & MAP_SHARED)) {
+    // printf("mmap: cannot create a writable shared mapping of a read-only file\n");
+      return -1;
+  }
+
+  if (addr != 0) {
+    // printf("mmap: addr is not 0, but %p\n", (void*)addr);
+    return -1; // addr must be 0 for now
+  }
+
+  struct proc *p = myproc();
+  
+  if (fd < 0 || fd >= NOFILE || p->ofile[fd] == 0) {
+    // printf("mmap: invalid file descriptor %d\n", fd);
+    return -1; // Invalid file descriptor
+  }
+
+  int free_vma_idx = -1;
+  uint64 min_vma_addr = (uint64) MMAPBASE;
+  for (int i = 0; i < MAX_VMAS; i++) {
+    if (p->vmas[i].start == 0) { // Find an empty VMA slot
+      free_vma_idx = i;
+    } else {
+      if (min_vma_addr > p->vmas[i].start) {
+        min_vma_addr = p->vmas[i].start;
+      }
+    }
+  }
+
+  if (free_vma_idx == -1) {
+    // printf("mmap: no free VMA slots available\n");
+    return -1; // No available VMA slots
+  }
+
+  // alloc vm addr under TRAPFRAME, avoid conflict with other mmapped areas
+  p->vmas[free_vma_idx].start = PGROUNDDOWN(min_vma_addr - len);
+  p->vmas[free_vma_idx].sz = len;
+  p->vmas[free_vma_idx].prot = prot;
+  p->vmas[free_vma_idx].flags = flags;
+  p->vmas[free_vma_idx].file = f;
+  p->vmas[free_vma_idx].offset = offset;
+
+  // printf("mmap: allocated VMA at index %d with start %p, size %d, prot %d, flags %d, file fd %d, offset %d\n", free_vma_idx, (void*)p->vmas[free_vma_idx].start, len, prot, flags, fd, offset);
+
+  filedup(f); // Increase the reference count of the file
+
+  return p->vmas[free_vma_idx].start; // Return the starting address of the allocated VMA
+}
+
+uint64
+sys_munmap(void) {
+  uint64 addr;
+  int len;
+
+  argaddr(0, &addr);
+  argint(1, &len);
+
+  struct proc *p = myproc();
+
+  return unmap_helper(p, addr, len);
 }

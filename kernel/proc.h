@@ -1,3 +1,5 @@
+#include "defs.h"
+
 // Saved registers for kernel context switches.
 struct context {
   uint64 ra;
@@ -79,6 +81,15 @@ struct trapframe {
   /* 280 */ uint64 t6;
 };
 
+struct vma {
+  uint64 start; // start address of the virtual memory area
+  int sz;     // size of the virtual memory area
+  int prot;    // protection flags (read, write, execute)
+  int flags;   // mapping flags (shared, private)
+  struct file *file;      // file associated with the mapping
+  off_t offset; // offset in the file for the mapping
+};
+
 enum procstate { UNUSED, USED, SLEEPING, RUNNABLE, RUNNING, ZOMBIE };
 
 // Per-process state
@@ -104,4 +115,8 @@ struct proc {
   struct file *ofile[NOFILE];  // Open files
   struct inode *cwd;           // Current directory
   char name[16];               // Process name (debugging)
+  
+  struct vma vmas[MAX_VMAS]; // Array of virtual memory areas
 };
+
+int find_vma(struct proc*, uint64);
