@@ -42,6 +42,7 @@ struct log {
   int start;
   int outstanding; // how many FS sys calls are executing.
   int committing;  // in commit(), please wait.
+  int need_commit; // how many processes are waiting for a commit.
   int dev;
   struct logheader lh;
 };
@@ -130,10 +131,26 @@ begin_op(void)
   acquire(&log.lock);
   while(1){
     if(log.committing){
+      log.need_commit++;
       sleep(&log, &log.lock);
+      log.need_commit--;
     } else if(log.lh.n + (log.outstanding+1)*MAXOPBLOCKS > LOGBLOCKS){
-      // this op might exhaust log space; wait for commit.
-      sleep(&log, &log.lock);
+      // this op might exhaust log space; need a commit.
+      if(log.outstanding == 0){
+        // Nobody else is executing an FS op, so nobody will
+        // commit for us.  Do it ourselves so we can make progress.
+        log.committing = 1;
+        release(&log.lock);
+        commit();
+        acquire(&log.lock);
+        log.committing = 0;
+        wakeup(&log);
+      } else {
+        // The last outstanding op's end_op() will commit.
+        log.need_commit++;
+        sleep(&log, &log.lock);
+        log.need_commit--;
+      }
     } else {
       log.outstanding += 1;
       release(&log.lock);
@@ -154,8 +171,14 @@ end_op(void)
   if(log.committing)
     panic("log.committing");
   if(log.outstanding == 0){
-    do_commit = 1;
-    log.committing = 1;
+    if(log.lh.n >= LOGBLOCKS - MAXOPBLOCKS || log.need_commit > 0){
+      // The transaction is large enough to be worth committing,
+      // or someone is waiting for a commit.
+      do_commit = 1;
+      log.committing = 1;
+    }
+    // otherwise leave the transaction open so subsequent
+    // syscalls can be absorbed into the same log.
   } else {
     // begin_op() may be waiting for log space,
     // and decrementing log.outstanding has decreased
