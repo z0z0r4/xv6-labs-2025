@@ -60,6 +60,38 @@ main(int argc, char *argv[])
 void
 memdump(char *fmt, char *data)
 {
-  // Your code here.
-
+  int i = 0;
+  while(*fmt){
+    char c = *fmt++;
+    switch(c){
+      case 'i':
+        printf("%d\n", *(int*) (data + i));
+        i += sizeof(int);
+        break;
+      case 'h':
+        printf("%d\n", *(short*) (data + i));
+        i += sizeof(short);
+        break;
+      case 'c':
+        printf("%c\n", *(char*) (data + i));
+        i += sizeof(char);
+        break;
+      case 'p':
+        printf("%x\n", *(uint32*) (data + i));
+        i += sizeof(void*);
+        break;
+      case 's':
+        printf("%s\n", *(char**) (data + i));
+        i += sizeof(char*);
+        break;
+      case 'S':
+        printf("%s\n", data + i);
+        while(*(data + i) != '\0')
+          i++;
+        i++; // skip null terminator
+        break;
+      default:
+        printf("Unknown format character: %c\n", c);
+    }
+  }
 }
