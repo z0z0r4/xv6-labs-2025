@@ -145,6 +145,7 @@ found:
   memset(&p->context, 0, sizeof(p->context));
   p->context.ra = (uint64)forkret;
   p->context.sp = p->kstack + PGSIZE;
+  ipc_proc_init(p);
 
   return p;
 }
@@ -168,6 +169,7 @@ freeproc(struct proc *p)
   p->chan = 0;
   p->killed = 0;
   p->xstate = 0;
+  ipc_proc_init(p);
   p->state = UNUSED;
 }
 
@@ -284,6 +286,7 @@ kfork(void)
     if(p->ofile[i])
       np->ofile[i] = filedup(p->ofile[i]);
   np->cwd = idup(p->cwd);
+  ipc_proc_fork(p, np);
 
   safestrcpy(np->name, p->name, sizeof(p->name));
 
@@ -341,6 +344,8 @@ kexit(int status)
   iput(p->cwd);
   end_op();
   p->cwd = 0;
+
+  ipc_proc_exit(p);
 
   acquire(&wait_lock);
 
@@ -595,11 +600,16 @@ kkill(int pid)
     acquire(&p->lock);
     if(p->pid == pid){
       p->killed = 1;
+      int ipc_blocked = (p->state == BLOCKED_SEND ||
+                         p->state == BLOCKED_RECV ||
+                         p->state == BLOCKED_REPLY);
       if(p->state == SLEEPING){
         // Wake process from sleep().
         p->state = RUNNABLE;
       }
       release(&p->lock);
+      if(ipc_blocked)
+        ipc_proc_kill(p, pid);
       return 0;
     }
     release(&p->lock);
@@ -663,12 +673,15 @@ void
 procdump(void)
 {
   static char *states[] = {
-  [UNUSED]    "unused",
-  [USED]      "used",
-  [SLEEPING]  "sleep ",
-  [RUNNABLE]  "runble",
-  [RUNNING]   "run   ",
-  [ZOMBIE]    "zombie"
+  [UNUSED]        "unused",
+  [USED]          "used",
+  [SLEEPING]      "sleep ",
+  [RUNNABLE]      "runble",
+  [RUNNING]       "run   ",
+  [ZOMBIE]        "zombie",
+  [BLOCKED_SEND]  "bsend ",
+  [BLOCKED_RECV]  "brecv ",
+  [BLOCKED_REPLY] "breply"
   };
   struct proc *p;
   char *state;

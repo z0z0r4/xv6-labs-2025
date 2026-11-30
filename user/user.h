@@ -1,6 +1,8 @@
 #define SBRK_ERROR ((char *)-1)
 
 struct stat;
+struct ipc_request_msg;
+struct ipc_reply_msg;
 
 // system calls
 int fork(void);
@@ -24,6 +26,24 @@ int getpid(void);
 char* sys_sbrk(int,int);
 int pause(int);
 int uptime(void);
+
+// microkernel IPC system calls
+int ipc_ep_create(void);
+int ipc_cap_mint(int cap, uint32 rights, uint64 badge);
+int ipc_close(int cap);
+int ipc_send(int cap, const struct ipc_request_msg *msg);
+int ipc_recv(int cap, struct ipc_request_msg *msg);
+int ipc_call(int cap, const struct ipc_request_msg *req, struct ipc_reply_msg *resp);
+int ipc_reply(uint64 rcvid, const struct ipc_reply_msg *reply);
+int ipc_reply_recv(int recv_cap, uint64 rcvid, const struct ipc_reply_msg *reply, struct ipc_request_msg *next_req);
+int ipc_notify(int cap, uint64 bits);
+
+// user-space IRQ routing system calls (irq.c)
+int irq_bind(int irq, int cap, uint64 bit);
+int irq_unbind(int irq, int cap);
+int irq_enable(int irq, int cap);
+int irq_disable(int irq, int cap);
+int irq_ack(int irq, int cap);
 
 // ulib.c
 int stat(const char*, struct stat*);

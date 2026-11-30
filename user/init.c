@@ -6,6 +6,7 @@
 #include "kernel/sleeplock.h"
 #include "kernel/fs.h"
 #include "kernel/file.h"
+#include "kernel/ipc.h"
 #include "user/user.h"
 #include "kernel/fcntl.h"
 

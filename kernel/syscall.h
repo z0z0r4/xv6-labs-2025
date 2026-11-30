@@ -20,3 +20,17 @@
 #define SYS_link   19
 #define SYS_mkdir  20
 #define SYS_close  21
+#define SYS_ipc_ep_create  22
+#define SYS_ipc_cap_mint   23
+#define SYS_ipc_close      24
+#define SYS_ipc_send       25
+#define SYS_ipc_recv       26
+#define SYS_ipc_call       27
+#define SYS_ipc_reply_recv 28
+#define SYS_ipc_notify     29
+#define SYS_irq_bind       30
+#define SYS_irq_unbind     31
+#define SYS_irq_enable     32
+#define SYS_irq_disable    33
+#define SYS_irq_ack        34
+#define SYS_ipc_reply      35

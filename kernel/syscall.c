@@ -101,31 +101,59 @@ extern uint64 sys_unlink(void);
 extern uint64 sys_link(void);
 extern uint64 sys_mkdir(void);
 extern uint64 sys_close(void);
+extern uint64 sys_ipc_ep_create(void);
+extern uint64 sys_ipc_cap_mint(void);
+extern uint64 sys_ipc_close(void);
+extern uint64 sys_ipc_send(void);
+extern uint64 sys_ipc_recv(void);
+extern uint64 sys_ipc_call(void);
+extern uint64 sys_ipc_reply(void);
+extern uint64 sys_ipc_reply_recv(void);
+extern uint64 sys_ipc_notify(void);
+extern uint64 sys_irq_bind(void);
+extern uint64 sys_irq_unbind(void);
+extern uint64 sys_irq_enable(void);
+extern uint64 sys_irq_disable(void);
+extern uint64 sys_irq_ack(void);
 
 // An array mapping syscall numbers from syscall.h
 // to the function that handles the system call.
 static uint64 (*syscalls[])(void) = {
-[SYS_fork]    sys_fork,
-[SYS_exit]    sys_exit,
-[SYS_wait]    sys_wait,
-[SYS_pipe]    sys_pipe,
-[SYS_read]    sys_read,
-[SYS_kill]    sys_kill,
-[SYS_exec]    sys_exec,
-[SYS_fstat]   sys_fstat,
-[SYS_chdir]   sys_chdir,
-[SYS_dup]     sys_dup,
-[SYS_getpid]  sys_getpid,
-[SYS_sbrk]    sys_sbrk,
-[SYS_pause]   sys_pause,
-[SYS_uptime]  sys_uptime,
-[SYS_open]    sys_open,
-[SYS_write]   sys_write,
-[SYS_mknod]   sys_mknod,
-[SYS_unlink]  sys_unlink,
-[SYS_link]    sys_link,
-[SYS_mkdir]   sys_mkdir,
-[SYS_close]   sys_close,
+[SYS_fork]           sys_fork,
+[SYS_exit]           sys_exit,
+[SYS_wait]           sys_wait,
+[SYS_pipe]           sys_pipe,
+[SYS_read]           sys_read,
+[SYS_kill]           sys_kill,
+[SYS_exec]           sys_exec,
+[SYS_fstat]          sys_fstat,
+[SYS_chdir]          sys_chdir,
+[SYS_dup]            sys_dup,
+[SYS_getpid]         sys_getpid,
+[SYS_sbrk]           sys_sbrk,
+[SYS_pause]          sys_pause,
+[SYS_uptime]         sys_uptime,
+[SYS_open]           sys_open,
+[SYS_write]          sys_write,
+[SYS_mknod]          sys_mknod,
+[SYS_unlink]         sys_unlink,
+[SYS_link]           sys_link,
+[SYS_mkdir]          sys_mkdir,
+[SYS_close]          sys_close,
+[SYS_ipc_ep_create]  sys_ipc_ep_create,
+[SYS_ipc_cap_mint]   sys_ipc_cap_mint,
+[SYS_ipc_close]      sys_ipc_close,
+[SYS_ipc_send]       sys_ipc_send,
+[SYS_ipc_recv]       sys_ipc_recv,
+[SYS_ipc_call]       sys_ipc_call,
+[SYS_ipc_reply]      sys_ipc_reply,
+[SYS_ipc_reply_recv] sys_ipc_reply_recv,
+[SYS_ipc_notify]     sys_ipc_notify,
+[SYS_irq_bind]       sys_irq_bind,
+[SYS_irq_unbind]     sys_irq_unbind,
+[SYS_irq_enable]     sys_irq_enable,
+[SYS_irq_disable]    sys_irq_disable,
+[SYS_irq_ack]        sys_irq_ack,
 };
 
 void

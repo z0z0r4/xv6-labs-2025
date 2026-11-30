@@ -4,6 +4,7 @@
 #include "riscv.h"
 #include "spinlock.h"
 #include "proc.h"
+#include "irq.h"
 #include "defs.h"
 
 struct spinlock tickslock;
@@ -169,6 +170,7 @@ clockintr()
     ticks++;
     wakeup(&ticks);
     release(&tickslock);
+    irq_dispatch(IRQ_TIMER);
   }
 
   // ask for the next timer interrupt. this also clears
@@ -192,6 +194,12 @@ devintr()
 
     // irq indicates which device interrupted.
     int irq = plic_claim();
+
+    if(irq && irq_dispatch(irq)){
+      // Routed to user-space driver via IRQ subsystem.
+      // User-space driver will complete the IRQ via irq_ack(irq, cap).
+      return 1;
+    }
 
     if(irq == UART0_IRQ){
       uartintr();
