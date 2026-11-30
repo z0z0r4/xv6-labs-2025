@@ -145,10 +145,8 @@ UPROGS=\
 	$U/_forphan\
 	$U/_dorphan\
 	$U/_ipctest\
-	$U/_addsrv\
-	$U/_addcli\
-	$U/_ipcdemo\
-	$U/_drvdemo\
+	$U/_ctrd\
+	$U/_ctrcli\
 
 fs.img: mkfs/mkfs README $(UPROGS)
 	mkfs/mkfs fs.img README $(UPROGS)
